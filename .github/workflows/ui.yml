@@ -32,6 +32,15 @@ jobs:
         with:
           node-version: 22
       - run: node --test ui/test/*.test.mjs
+      # Browsers keep each file for ten minutes. With the version in every address,
+      # a new page never runs with an old script or old styles.
+      - name: Add the version to the file addresses
+        working-directory: ui/site
+        run: |
+          sed -i -E "s/(href|src)=\"(app\.js|styles\.css)\"/\1=\"\2?v=$GITHUB_SHA\"/" index.html
+          sed -i -E "s/from \"(\.\/[a-z]+\.js)\"/from \"\1?v=$GITHUB_SHA\"/" ./*.js
+          [[ $(grep -c "?v=$GITHUB_SHA" index.html) == 2 ]]
+          ! grep -E 'from "\./[a-z]+\.js"' ./*.js
       - uses: actions/upload-pages-artifact@v5
         with:
           path: ui/site
