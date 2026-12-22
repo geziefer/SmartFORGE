@@ -23,7 +23,7 @@ jobs:
       cancel-in-progress: false
     environment:
       name: github-pages
-      url: ${{ steps.pages.outputs.page_url }}
+      url: ${{ steps.pages.outputs.page_url || steps.again.outputs.page_url || steps.last.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,5 +44,24 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: ui/site
-      - id: pages
+      # GitHub sometimes does not find the upload right away. Two more attempts
+      # after a pause each, and if all three fail, the job fails.
+      - name: Publish
+        id: pages
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - name: Wait before the second attempt
+        if: steps.pages.outcome == 'failure'
+        run: sleep 20
+      - name: Publish, second attempt
+        id: again
+        if: steps.pages.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - name: Wait before the third attempt
+        if: steps.again.outcome == 'failure'
+        run: sleep 45
+      - name: Publish, third attempt
+        id: last
+        if: steps.again.outcome == 'failure'
         uses: actions/deploy-pages@v5
