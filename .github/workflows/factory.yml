@@ -345,9 +345,11 @@ jobs:
           MERGED: ${{ needs.merge.result }}
           REJECTED: ${{ needs.intake.result == 'failure' || needs.build.result == 'failure' }}
         run: |
+          next="To try again, add the label \`factory:go\`."
           {
             if [[ $MERGED == success ]]; then
               echo "The change was merged, but publishing it was not confirmed."
+              next="To publish it, run the workflow Deploy. Do not add the label again, the change is already in the code."
             else
               echo "The factory stopped. Nothing was merged or published."
               if [[ $REJECTED == true && -s .factory/feedback.md ]]; then
@@ -356,7 +358,7 @@ jobs:
               fi
             fi
             echo
-            echo "[See the run]($RUN_URL). To try again, add the label \`factory:go\`."
+            echo "[See the run]($RUN_URL). $next"
           } >comment.md
           gh issue comment "$ISSUE" --body-file comment.md
           gh issue edit "$ISSUE" --remove-label factory:running --add-label factory:failed

@@ -24,9 +24,9 @@ jobs:
       cancel-in-progress: false
     environment:
       name: github-pages
-      url: ${{ steps.pages.outputs.page_url }}
+      url: ${{ steps.pages.outputs.page_url || steps.again.outputs.page_url }}
     outputs:
-      url: ${{ steps.pages.outputs.page_url }}
+      url: ${{ steps.pages.outputs.page_url || steps.again.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -43,11 +43,22 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: dist
-      - id: pages
+      # GitHub sometimes does not find the upload right away. One more attempt
+      # after a pause, and if that fails too, the job fails.
+      - name: Publish
+        id: pages
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - name: Wait before the second attempt
+        if: steps.pages.outcome == 'failure'
+        run: sleep 20
+      - name: Publish, second attempt
+        id: again
+        if: steps.pages.outcome == 'failure'
         uses: actions/deploy-pages@v5
       - name: Confirm that the new version is live
         env:
-          SITE: ${{ steps.pages.outputs.page_url }}
+          SITE: ${{ steps.pages.outputs.page_url || steps.again.outputs.page_url }}
         run: |
           commit=$(git rev-parse HEAD)
           for attempt in $(seq 1 36); do
