@@ -41,6 +41,7 @@ let github = new GitHub(settings.repository, sessionStorage.getItem("smartforge-
 
 let live = { runs: [], jobs: [], run: null, issue: null, report: undefined, error: null, checked: null };
 let pinned = null;
+let left = null; // the run the viewer left for the start screen
 let timer = 0;
 let nextCheck = 0;
 let polling = 0; // counts up, so that an outdated answer is dropped
@@ -48,7 +49,7 @@ let polling = 0; // counts up, so that an outdated answer is dropped
 async function load(id) {
   const runs = realRuns(await github.runs());
   const active = pickRun(runs);
-  if (pinned && active && active.status !== "completed") pinned = null;
+  if (pinned && active && active.status !== "completed" && active.id !== left) pinned = null;
   const run = runs.find((entry) => entry.id === pinned) ?? active;
   const same = run && live.run?.id === run.id && live.run.run_attempt === run.run_attempt;
   const next = { runs, run, jobs: [], issue: same ? live.issue : null, report: same ? live.report : undefined };
@@ -78,7 +79,8 @@ async function follow(id) {
 async function poll() {
   clearTimeout(timer);
   const id = ++polling;
-  const following = live.run?.status === "in_progress" && live.issue && live.jobs.length > 0;
+  const wanted = pinned === null || pinned === live.run?.id;
+  const following = wanted && live.run?.status === "in_progress" && live.issue && live.jobs.length > 0;
   try {
     await (following ? follow(id) : load(id));
   } catch (error) {
@@ -109,8 +111,22 @@ function schedule() {
 function restart() {
   live = { runs: [], jobs: [], run: null, issue: null, report: undefined, error: null, checked: null };
   pinned = null;
+  left = null;
   render();
   poll();
+}
+
+/** Shows the start screen, whatever is going on. The next run appears by itself again. */
+function goHome() {
+  left = pickRun(live.runs)?.id ?? null;
+  const reload = pinned !== null;
+  pinned = null;
+  if (reload) live = { ...live, run: null, jobs: [], issue: null, report: undefined };
+  if (simulation) endSimulation();
+  else {
+    render();
+    if (reload && !blocked()) poll();
+  }
 }
 
 const blocked = () => github.remaining === 0 && github.reset > Date.now();
@@ -165,7 +181,7 @@ function current() {
   const now = Date.now();
   let state = readRun(live.run, live.jobs);
   const old = state.end && now - state.end > RECENT;
-  if (old && live.run.id !== pinned) state = readRun(null);
+  if (live.run && live.run.id !== pinned && (old || live.run.id === left)) state = readRun(null);
   return { now, state, issue: live.issue, report: live.report, runs: live.runs };
 }
 
@@ -254,7 +270,7 @@ function renderRounds({ plan, rounds, phase }, now) {
 function renderSide({ phase }, issue, report, runs) {
   const list = $("#side-list");
   if (phase === "idle") {
-    const past = runs.filter((run) => run.status === "completed").slice(0, 5);
+    const past = runs.slice(0, 5);
     setText($("#side-title"), "Forged so far");
     fill(list, ["past", past.map((run) => [run.id, run.conclusion])], () =>
       past.length === 0
@@ -262,12 +278,15 @@ function renderSide({ phase }, issue, report, runs) {
         : past.map((run) => {
             const button = make("button", { type: "button" }, parseTitle(run).title);
             button.addEventListener("click", () => {
+              if (run.id === left) left = null;
               pinned = run.id;
               poll();
             });
             const day = new Date(run.run_started_at).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+            const running = run.status !== "completed";
             const good = run.conclusion === "success";
-            return make("li", { "data-met": good }, make("i"), make("span", {}, button, make("small", {}, `${good ? "Live" : "Stopped"}, ${day}`)));
+            const word = running ? "In progress" : good ? "Live" : "Stopped";
+            return make("li", { "data-met": running ? "" : good }, make("i"), make("span", {}, button, make("small", {}, `${word}, ${day}`)));
           }),
     );
     return;
@@ -395,6 +414,7 @@ $("#sim-position").addEventListener("input", (event) => {
   render();
 });
 
+$("#home").addEventListener("click", goHome);
 $("#refresh").addEventListener("click", poll);
 $("#back").addEventListener("click", () => {
   pinned = null;

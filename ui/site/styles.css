@@ -115,20 +115,23 @@ header {
   display: flex;
   align-items: center;
   gap: 1.1rem;
+  background: none;
+  border: 0;
+  padding: 0;
+  border-radius: 0.6rem;
 }
 .brand img {
   width: 7.4rem;
   height: auto;
 }
-h1 {
-  font-size: 2.7rem;
-  font-weight: 800;
+.wordmark {
+  font: 800 2.7rem/1.1 Montserrat, sans-serif;
   letter-spacing: -0.01em;
   background: linear-gradient(#fff 35%, #8d979f 60%, #dfe5ea);
   background-clip: text;
   color: transparent;
 }
-h1 span {
+.wordmark span {
   background: linear-gradient(#3fe0ff, #0e8fd0);
   background-clip: text;
 }
@@ -615,7 +618,7 @@ dialog p {
   .brand img {
     width: 4.5rem;
   }
-  h1,
+  .wordmark,
   .product-name {
     font-size: 1.8rem;
   }

@@ -4,6 +4,7 @@ Shows which feature SmartFORGE is building, which state it is in and when it is 
 
 - **Try it locally:** `npx http-server ui/site`, then open the address it prints.
 - **Simulation:** choose "Show a simulated run", or add `?simulate=second`, `?simulate=clean` or `?simulate=stopped` to the address. It makes no requests to GitHub.
+- **Start screen:** click the SmartFORGE logo to leave a run or the simulation. A run that is still going stays in the list there, and a new run appears by itself.
 - **Tests:** `node --test ui/test/*.test.mjs`
 - **Name the product:** click the product name at the top right. Name and repository are remembered in the browser.
 
