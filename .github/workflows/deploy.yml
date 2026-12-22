@@ -1,0 +1,62 @@
+# Builds main of the calling product repository and publishes it on GitHub Pages.
+name: Deploy
+
+on:
+  workflow_call:
+    outputs:
+      url:
+        description: Address of the published site
+        value: ${{ jobs.deploy.outputs.url }}
+
+permissions: {}
+
+jobs:
+  deploy:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    outputs:
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Add the version
+        run: printf '{"commit":"%s"}\n' "$(git rev-parse HEAD)" >dist/version.json
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+      - id: pages
+        uses: actions/deploy-pages@v5
+      - name: Confirm that the new version is live
+        env:
+          SITE: ${{ steps.pages.outputs.page_url }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          for attempt in $(seq 1 36); do
+            live=$(curl -fsS "${SITE%/}/version.json?check=$GITHUB_RUN_ID-$attempt" || true)
+            if [[ $live == *"$commit"* ]]; then
+              echo "Live: $SITE"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The site did not show commit $commit within three minutes."
+          exit 1

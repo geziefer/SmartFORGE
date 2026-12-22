@@ -1,0 +1,362 @@
+# From an approved specification to the live site, without a person in between.
+# MOMENTUM calls this workflow when an issue gets the label "factory:go".
+# It runs in the context of the product: its issue, its token, its secrets, its site.
+name: Factory
+
+on:
+  workflow_call:
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: Created with "claude setup-token"
+        required: true
+
+permissions: {}
+
+# Without an explicit shell, a failing command in a pipe would go unnoticed.
+defaults:
+  run:
+    shell: bash
+
+env:
+  ISSUE: ${{ github.event.issue.number }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  intake:
+    name: 1 Intake
+    # Anyone can open an issue in a public repository. Only the owner can start a run.
+    if: >-
+      github.event.label.name == 'factory:go' &&
+      github.actor == github.repository_owner &&
+      github.event.issue.user.login == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: product
+    steps:
+      - name: Get the product
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: product
+          persist-credentials: false
+      - name: Get the factory
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: factory
+          persist-credentials: false
+      - id: base
+        run: echo "sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+      - name: Mark the issue as running
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh label create factory:running --color FBCA04 --description "The factory is working on this" --force
+          gh label create factory:done --color 0E8A16 --description "Built and published by the factory" --force
+          gh label create factory:failed --color D93F0B --description "The factory stopped, see the last comment" --force
+          gh issue edit "$ISSUE" --add-label factory:running \
+            --remove-label factory:go --remove-label factory:done --remove-label factory:failed
+          gh issue reopen "$ISSUE" || true
+          gh issue comment "$ISSUE" --body "SmartFORGE has started. [Follow the run]($RUN_URL)"
+      - name: Check the specification
+        env:
+          TITLE: ${{ github.event.issue.title }}
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          mkdir -p .factory
+          printf '# %s\n\n%s\n' "$TITLE" "$BODY" >.factory/spec.md
+          if ! node ../factory/pipeline/check-spec.mjs .factory/spec.md | tee .factory/spec-check.md; then
+            mv .factory/spec-check.md .factory/feedback.md
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: spec
+          path: product/.factory/
+          include-hidden-files: true
+
+  build:
+    name: 2 Build and review
+    needs: intake
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The only job with access to Claude. It can read the repository and nothing else.
+    permissions:
+      contents: read
+    env:
+      CLAUDE_CODE_VERSION: 2.1.355
+    defaults:
+      run:
+        shell: bash
+        working-directory: product
+    steps:
+      - name: Get the product
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.intake.outputs.base }}
+          path: product
+          persist-credentials: false
+      - name: Get the factory
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: factory
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: product/package-lock.json
+      - uses: actions/download-artifact@v8
+        with:
+          name: spec
+          path: product/.factory
+      - name: Install
+        run: |
+          npm ci
+          npm install --global "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+      - name: Prepare the isolation that hides the Claude token
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap socat
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Plan
+        timeout-minutes: 5
+        env: &claude
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          bash ../factory/pipeline/run-role.sh factory-planner factory-plan
+          jq -r .result .factory/factory-plan.json | tee .factory/plan.md
+
+      - name: Round 1 - Build
+        timeout-minutes: 10
+        env: *claude
+        run: bash ../factory/pipeline/run-role.sh factory-developer factory-build
+      - name: Round 1 - Checks
+        run: bash ../factory/pipeline/check.sh
+      - name: Round 1 - Review
+        if: env.CHECKS == 'passed'
+        timeout-minutes: 5
+        env: *claude
+        run: &review |
+          bash ../factory/pipeline/run-role.sh factory-reviewer factory-review ../factory/pipeline/review.schema.json
+          node ../factory/pipeline/verdict.mjs
+
+      - name: Round 2 - Fix
+        if: env.APPROVED != 'true'
+        timeout-minutes: 10
+        env: *claude
+        run: bash ../factory/pipeline/run-role.sh factory-developer factory-fix
+      - name: Round 2 - Checks
+        if: env.APPROVED != 'true'
+        run: bash ../factory/pipeline/check.sh
+      - name: Round 2 - Review
+        if: env.APPROVED != 'true' && env.CHECKS == 'passed'
+        timeout-minutes: 5
+        env: *claude
+        run: *review
+
+      - name: Round 3 - Fix
+        if: env.APPROVED != 'true'
+        timeout-minutes: 10
+        env: *claude
+        run: bash ../factory/pipeline/run-role.sh factory-developer factory-fix
+      - name: Round 3 - Checks
+        if: env.APPROVED != 'true'
+        run: bash ../factory/pipeline/check.sh
+      - name: Round 3 - Review
+        if: env.APPROVED != 'true' && env.CHECKS == 'passed'
+        timeout-minutes: 5
+        env: *claude
+        run: *review
+
+      - name: Decision
+        run: |
+          if [[ ${APPROVED:-} != true ]]; then
+            echo "Not approved after three rounds. Nothing was merged or published."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: result
+          path: product/.factory/
+          include-hidden-files: true
+
+  verify:
+    name: 3 Verify in a clean room
+    needs: [intake, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # No Claude and no secrets: a fresh checkout proves that the change works by itself.
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: product
+    steps:
+      - name: Get the product
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.intake.outputs.base }}
+          path: product
+          persist-credentials: false
+      - name: Get the factory
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: factory
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: result
+          path: product/.factory
+      - name: Check and apply the change
+        run: |
+          node ../factory/pipeline/check-patch.mjs .factory/change.patch
+          git apply --index .factory/change.patch
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: product/package-lock.json
+      - run: npm ci
+      - run: npm run verify
+
+  merge:
+    name: 4 Merge
+    needs: [intake, build, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      BASE: ${{ needs.intake.outputs.base }}
+      BRANCH: factory/issue-${{ github.event.issue.number }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+      MAIN: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.intake.outputs.base }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: result
+          path: .factory
+      - name: Open and merge the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          # What was verified is exactly what gets merged, so main must not have moved.
+          if [[ $(git ls-remote origin "refs/heads/$MAIN" | cut -f1) != "$BASE" ]]; then
+            echo "::error::$MAIN changed during the run. Start the factory again."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git apply --index .factory/change.patch
+          git commit -m "$TITLE" -m "Built by the factory for #$ISSUE"
+          git push origin "$BRANCH"
+          {
+            echo "Built by the factory for #$ISSUE in [this run]($RUN_URL)."
+            echo
+            cat .factory/review.md
+            echo
+            echo "<details><summary>Implementation plan</summary>"
+            echo
+            cat .factory/plan.md
+            echo
+            echo "</details>"
+          } >"$RUNNER_TEMP/body.md"
+          gh pr create --base "$MAIN" --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          # GitHub needs a moment to work out that a new pull request can be merged.
+          # With --repo, gh leaves the local checkout alone.
+          for attempt in 1 2 3 4 5; do
+            echo "Merge attempt $attempt"
+            gh pr merge "$BRANCH" --repo "$GITHUB_REPOSITORY" --squash --delete-branch && exit 0
+            sleep 3
+          done
+          exit 1
+
+  deploy:
+    name: 5 Deploy
+    needs: merge
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/deploy.yml
+
+  report:
+    name: 6 Report
+    needs: [intake, build, verify, merge, deploy]
+    if: always() && needs.intake.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: "{spec,result}"
+          merge-multiple: true
+          path: .factory
+      - name: Report success
+        if: needs.deploy.result == 'success'
+        env:
+          SITE: ${{ needs.deploy.outputs.url }}
+        run: |
+          {
+            echo "The feature is live: $SITE"
+            echo
+            cat .factory/review.md
+            echo
+            echo "[Full run]($RUN_URL)"
+          } >comment.md
+          gh issue comment "$ISSUE" --body-file comment.md
+          gh issue edit "$ISSUE" --remove-label factory:running --add-label factory:done
+          gh issue close "$ISSUE" --reason completed
+      - name: Report failure
+        if: needs.deploy.result != 'success'
+        env:
+          MERGED: ${{ needs.merge.result }}
+          REJECTED: ${{ needs.intake.result == 'failure' || needs.build.result == 'failure' }}
+        run: |
+          {
+            if [[ $MERGED == success ]]; then
+              echo "The change was merged, but publishing it was not confirmed."
+            else
+              echo "The factory stopped. Nothing was merged or published."
+              if [[ $REJECTED == true && -s .factory/feedback.md ]]; then
+                echo
+                cat .factory/feedback.md
+              fi
+            fi
+            echo
+            echo "[See the run]($RUN_URL). To try again, add the label \`factory:go\`."
+          } >comment.md
+          gh issue comment "$ISSUE" --body-file comment.md
+          gh issue edit "$ISSUE" --remove-label factory:running --add-label factory:failed

@@ -1,0 +1,39 @@
+# Publishes the control screen in ui/site on this repository's own GitHub Pages.
+name: Control screen
+
+on:
+  push:
+    branches: [main]
+    paths: [ui/**, .github/workflows/ui.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Test and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node --test ui/test/*.test.mjs
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ui/site
+      - id: pages
+        uses: actions/deploy-pages@v5
